@@ -28,7 +28,7 @@ d.ellipse([80, 188, 120, 228], fill='#ef4444')
 
 d.text((140, 155), 'Tela ao Vivo', font=titulo, fill='#e8eaef')
 d.text((84, 290), 'Assista e compartilhe telas', font=sub, fill='#c4c9d4')
-d.text((84, 342), 'ao vivo com até 8 pessoas', font=sub, fill='#c4c9d4')
+d.text((84, 342), 'ao vivo com até 12 pessoas', font=sub, fill='#c4c9d4')
 
 x = 84
 for t in ['Grátis', 'Sem instalar', 'Nada é gravado']:
