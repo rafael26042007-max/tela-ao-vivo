@@ -204,7 +204,44 @@ function setCarregando(sim) {
   el.formEntrar.querySelector('button').disabled = bloqueado;
 }
 
-const traduzirErro = (erro) => (erro.message === 'Failed to fetch' ? 'Sem conexão com o servidor.' : erro.message);
+// -----------------------------------------------------
+// Erros de conexão: em vez de mensagem técnica ("Failed to fetch",
+// "NetworkError...", "Load failed", "Unexpected token <"), diz de quem é o problema
+// -----------------------------------------------------
+class ErroServidorFora extends Error {}
+
+// Lê a resposta do servidor. Página de erro do Render (502/503, em HTML) = servidor fora
+async function lerResposta(resposta, padrao) {
+  if (resposta.status >= 500) throw new ErroServidorFora('servidor fora');
+  const dados = await resposta.json().catch(() => {
+    throw new ErroServidorFora('servidor fora');
+  });
+  if (!resposta.ok) throw new Error(dados.erro || padrao);
+  return dados;
+}
+
+function falhaDeConexao(erro) {
+  if (erro instanceof ErroServidorFora) return true;
+  // fetch sem rede: Chrome "Failed to fetch", Firefox "NetworkError...", Safari "Load failed"
+  if (erro?.name === 'TypeError' && /fetch|network|load failed/i.test(erro.message)) return true;
+  if (erro?.name === 'TimeoutError' || erro?.name === 'AbortError') return true;
+  // WebSocket (conexao.js)
+  return /conectar ao servidor|Sem conexão com o servidor|Conexão perdida/.test(erro?.message ?? '');
+}
+
+async function mostrarErro(erro) {
+  if (!falhaDeConexao(erro)) return mostrarErroInicio(erro.message);
+  const comInternet = await internetFunciona();
+  mostrarErroInicio(
+    comInternet
+      ? 'Não deu pra entrar: o servidor do Tela ao Vivo está fora do ar agora (não é a sua internet). Os botões voltam quando ele voltar.'
+      : 'Não deu pra entrar: você está sem internet.'
+  );
+  // Trava os botões e volta a esperar o servidor (com os avisos e as novas tentativas)
+  estado.servidorPronto = false;
+  setCarregando(false);
+  iniciar();
+}
 
 // Botão de "clique duas vezes pra confirmar" (sem janela de confirmação do navegador)
 function confirmarComSegundoClique(botao, textoConfirmar, acao) {
@@ -257,7 +294,7 @@ async function acordarServidor() {
     setTimeout(() => (el.progresso.hidden = true), 400);
   };
 
-  while (Date.now() - inicio < 120_000) {
+  while (Date.now() - inicio < 120_000 && navigator.onLine) {
     try {
       const resposta = await fetch(api('/saude'), { signal: AbortSignal.timeout(15_000), cache: 'no-store' });
       if (resposta.ok) {
@@ -269,6 +306,8 @@ async function acordarServidor() {
         estado.servidorPronto = true;
         el.statusServidor.className = 'status-servidor ok';
         el.statusServidor.textContent = 'Servidor online';
+        // O aviso "Não deu pra entrar: servidor fora / sem internet" já não vale mais
+        if (el.erroInicio.textContent.startsWith('Não deu pra entrar')) mostrarErroInicio('');
         setCarregando(false);
         return true;
       }
@@ -312,7 +351,7 @@ async function mostrarServidorFora() {
   el.statusServidor.append(tentar);
   // Tenta de novo sozinho (sem internet: quando ela voltar, ver o 'online' lá embaixo)
   clearTimeout(estado.timerNovaTentativa);
-  if (comInternet) estado.timerNovaTentativa = setTimeout(iniciar, 30_000);
+  estado.timerNovaTentativa = setTimeout(iniciar, comInternet ? 30_000 : 10_000);
 }
 
 // =====================================================
@@ -384,6 +423,16 @@ if (avisoGuardado) {
 }
 
 async function iniciar() {
+  if (estado.acordando) return; // já está tentando: não abre uma segunda tentativa junto
+  estado.acordando = true;
+  try {
+    await iniciarAgora();
+  } finally {
+    estado.acordando = false;
+  }
+}
+
+async function iniciarAgora() {
   const pronto = await acordarServidor();
   if (!pronto) return;
 
@@ -394,7 +443,9 @@ async function iniciar() {
     const voltou = await conectarNaSala((sinal) => sinal.pedir('voltar', { bilhete: sessao.bilhete, recarregou: true, sessao: sessaoAtual() }));
     if (!voltou) {
       apagarSessao();
-      el.statusServidor.textContent = 'Servidor online';
+      // Caiu o servidor bem nessa hora? Volta a esperar por ele (aqui dentro o iniciar() está ocupado)
+      if (!estado.servidorPronto) setTimeout(iniciar, 0);
+      else el.statusServidor.textContent = 'Servidor online';
     }
   }
 }
@@ -422,8 +473,7 @@ async function criarSala() {
       headers: { 'Content-Type': 'application/json', ...(fixa ? { Authorization: `Bearer ${sessaoAtual()}` } : {}) },
       body: JSON.stringify({ senha, limite, fixa }),
     });
-    const dados = await resposta.json();
-    if (!resposta.ok) throw new Error(dados.erro || 'Erro ao criar a sala');
+    const dados = await lerResposta(resposta, 'Erro ao criar a sala');
     // A chave de dono só vai pra quem criou: entrando com ela, vira o dono
     await conectarNaSala((sinal) =>
       sinal.pedir('entrar', {
@@ -434,7 +484,7 @@ async function criarSala() {
       })
     );
   } catch (erro) {
-    mostrarErroInicio(traduzirErro(erro));
+    mostrarErro(erro);
   } finally {
     setCarregando(false);
   }
@@ -464,9 +514,7 @@ el.formEntrar.addEventListener('submit', (e) => {
 
 async function consultarSala(codigo) {
   const resposta = await fetch(api(`/api/salas/${codigo}`), { cache: 'no-store' });
-  const info = await resposta.json();
-  if (!resposta.ok) throw new Error(info.erro || 'Erro ao procurar a sala');
-  return info;
+  return lerResposta(resposta, 'Erro ao procurar a sala');
 }
 
 // -----------------------------------------------------
@@ -491,7 +539,7 @@ async function tentarEntrar(codigo) {
       }
     } catch (erro) {
       pararEspera();
-      mostrarErroInicio(traduzirErro(erro));
+      mostrarErro(erro);
       return;
     } finally {
       setCarregando(false);
@@ -592,7 +640,7 @@ async function conectarNaSala(pedido) {
     return true;
   } catch (erro) {
     sinal.fechar();
-    mostrarErroInicio(erro.message);
+    mostrarErro(erro);
     return false;
   } finally {
     setCarregando(false);
@@ -853,7 +901,6 @@ function registrarEventos(sinal) {
     clearInterval(estado.timerQueda);
     const ficouFora = estado.caiuEm ? Date.now() - estado.caiuEm : 0;
     estado.caiuEm = null;
-    if (ficouFora > 20_000) mostrarAviso('O servidor voltou. Tudo funcionando de novo ✔');
     try {
       const info = await sinal.pedir('voltar', {
         bilhete: estado.bilhete,
@@ -878,7 +925,11 @@ function registrarEventos(sinal) {
       if (estado.malha.cameraLigada) {
         await sinal.pedir('camera', { ativo: true, stream: estado.malha.camera.id }).catch(() => desligarCamera());
       }
-      mostrarAviso(info.recriada ? 'O servidor foi atualizado e a sala foi restaurada!' : 'Reconectado ao servidor!');
+      mostrarAviso(
+        info.recriada ? 'O servidor foi atualizado e a sala foi restaurada!'
+          : ficouFora > 20_000 ? 'O servidor voltou. Tudo funcionando de novo ✔'
+          : 'Reconectado ao servidor!'
+      );
     } catch (erro) {
       voltarAoInicio(`Não foi possível voltar pra sala: ${erro.message}`);
     }
