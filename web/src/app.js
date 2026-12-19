@@ -279,12 +279,40 @@ async function acordarServidor() {
   }
 
   terminar();
-  el.statusServidor.className = 'status-servidor erro';
-  el.statusServidor.textContent = 'O servidor não respondeu. ';
-  const tentar = criar('button', 'botao pequeno', 'Tentar de novo');
-  tentar.addEventListener('click', iniciar);
-  el.statusServidor.append(tentar);
+  await mostrarServidorFora();
   return false;
+}
+
+// -----------------------------------------------------
+// Servidor não respondeu: de quem é o problema?
+// Se o próprio site (GitHub Pages) responde, a internet da pessoa está boa
+// e quem está fora é o servidor. Continua tentando sozinho a cada 30s.
+// -----------------------------------------------------
+async function internetFunciona() {
+  if (!navigator.onLine) return false;
+  try {
+    const r = await fetch(`./config.js?checar=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function mostrarServidorFora() {
+  const comInternet = await internetFunciona();
+  el.statusServidor.className = 'status-servidor erro';
+  el.statusServidor.textContent = comInternet
+    ? 'O servidor do Tela ao Vivo está fora do ar agora. Não é a sua internet. Tentando de novo sozinho a cada 30 segundos. '
+    : 'Você está sem internet. Confira o Wi-Fi ou o cabo: o site tenta de novo sozinho quando ela voltar. ';
+  const tentar = criar('button', 'botao pequeno', 'Tentar agora');
+  tentar.addEventListener('click', () => {
+    clearTimeout(estado.timerNovaTentativa);
+    iniciar();
+  });
+  el.statusServidor.append(tentar);
+  // Tenta de novo sozinho (sem internet: quando ela voltar, ver o 'online' lá embaixo)
+  clearTimeout(estado.timerNovaTentativa);
+  if (comInternet) estado.timerNovaTentativa = setTimeout(iniciar, 30_000);
 }
 
 // =====================================================
@@ -592,6 +620,41 @@ function montarSala(info) {
 }
 
 // -----------------------------------------------------
+// Servidor fora do ar com a pessoa dentro da sala
+// -----------------------------------------------------
+async function atualizarAvisoQueda() {
+  if (!estado.caiuEm) return clearInterval(estado.timerQueda);
+  const segundos = Math.round((Date.now() - estado.caiuEm) / 1000);
+  if (segundos < 20) return;
+  if (!(await internetFunciona())) {
+    mostrarAviso('Você está sem internet. As telas param até ela voltar; quando voltar, você volta pra sala sozinho.', true);
+    return;
+  }
+  const tempo = segundos < 90 ? `${segundos} segundos` : `${Math.round(segundos / 60)} minutos`;
+  mostrarAviso(
+    `O servidor do Tela ao Vivo está fora do ar há ${tempo} (não é a sua internet). ` +
+      'As telas que já estão abertas continuam funcionando; chat e gente nova entrando voltam quando ele voltar.',
+    true
+  );
+}
+
+// Internet da pessoa caiu ou voltou (o navegador avisa na hora)
+window.addEventListener('offline', () => {
+  if (!el.telaSala.hidden) mostrarAviso('Você está sem internet. As telas param até ela voltar; quando voltar, você volta pra sala sozinho.', true);
+});
+window.addEventListener('online', () => {
+  if (!el.telaSala.hidden) {
+    if (!estado.caiuEm) esconderAviso();
+    return;
+  }
+  // Tela inicial esperando a internet: tenta de novo na hora
+  if (!estado.servidorPronto) {
+    clearTimeout(estado.timerNovaTentativa);
+    iniciar();
+  }
+});
+
+// -----------------------------------------------------
 // Fiscal do "4K só com conta".
 // Quem transmite controla o próprio navegador (pode burlar o site), mas quem
 // ASSISTE está com o site normal e mede o vídeo que chega. Acima de 1080p ou
@@ -778,12 +841,19 @@ function registrarEventos(sinal) {
   });
 
   sinal.on('desconectado', () => {
-    if (el.aviso.hidden || !el.aviso.textContent.includes('atualizado')) {
-      mostrarAviso('Conexão com o servidor caiu. Reconectando... (as telas continuam funcionando)', true);
-    }
+    if (!el.aviso.hidden && el.aviso.textContent.includes('atualizado')) return; // reinício avisado
+    estado.caiuEm ??= Date.now();
+    mostrarAviso('Conexão com o servidor caiu. Reconectando... (as telas continuam funcionando)', true);
+    // Passou de 20s: explica melhor, e vai atualizando quanto tempo faz
+    clearInterval(estado.timerQueda);
+    estado.timerQueda = setInterval(atualizarAvisoQueda, 10_000);
   });
 
   sinal.on('reconectado', async () => {
+    clearInterval(estado.timerQueda);
+    const ficouFora = estado.caiuEm ? Date.now() - estado.caiuEm : 0;
+    estado.caiuEm = null;
+    if (ficouFora > 20_000) mostrarAviso('O servidor voltou. Tudo funcionando de novo ✔');
     try {
       const info = await sinal.pedir('voltar', {
         bilhete: estado.bilhete,

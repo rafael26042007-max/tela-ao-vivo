@@ -173,6 +173,20 @@ se é dono e a senha (em hash). Só o servidor consegue ler ou criar bilhetes (c
 
 O Render também só reinicia o servidor quando `server/` ou `package.json` mudam (`buildFilter` no `render.yaml`).
 
+### Avisos de servidor fora do ar
+
+O site separa **"o servidor caiu"** de **"a sua internet caiu"**: se o próprio site (GitHub Pages) responde e o servidor não, o problema é do servidor.
+
+| Situação | O que aparece |
+|---|---|
+| Abrindo o site, servidor dormindo | "Acordando o servidor..." com barra (até 2 min) |
+| Abrindo o site, servidor fora | "O servidor do Tela ao Vivo está fora do ar agora. Não é a sua internet." Tenta sozinho a cada 30s + botão **Tentar agora** |
+| Abrindo o site, sem internet | "Você está sem internet..." e tenta de novo assim que ela voltar |
+| Na sala, servidor caiu | Primeiro "Reconectando..."; depois de 20s diz há quanto tempo está fora e o que continua funcionando |
+| Na sala, sem internet | Avisa na hora e some quando a internet volta |
+
+**Pra ver com os próprios olhos:** abra `.../tela-ao-vivo/?simular-queda`. Só aquela aba finge que o servidor está fora (aponta pra um endereço `.invalid`); ninguém mais é afetado. Pra testar "sem internet", use F12 → Network → **Offline**.
+
 ## Estrutura
 
 ```
