@@ -7,6 +7,7 @@ import { MalhaP2P, QUALIDADES, CAPTURA_AUTOMATICA, CAMERA, codecsDisponiveis } f
 import { prepararFeedback, mostrarBotoesFeedback } from './feedback.js?v=__VERSAO__';
 import { prepararConta, mostrarConta, temConta, contaAtual, sessaoAtual, loginDisponivel } from './conta.js?v=__VERSAO__';
 import { prepararSeletorQualidade } from './seletor-qualidade.js?v=__VERSAO__';
+import { opcoesDeSom, somDoComputadorLinux, explicarSemSom, sistema, navegadorCaptaSom } from './som.js?v=__VERSAO__';
 
 // =====================================================
 // Versões misturadas?
@@ -111,6 +112,8 @@ const estado = {
   idsCamera: new Map(), // id -> Set com ids de stream que já foram câmera (nunca viram "tela")
   minhaCamera: null, // tile da minha câmera (prévia)
   mudos: new Set(), // ids com o som desligado por mim
+  somLiberadoEm: 0,
+  mudosPeloNavegador: new Set(), // ids mudos porque o navegador bloqueou o som automático
   volumes: new Map(), // id -> volume (0 a 1)
   destaque: null, // id da tela em destaque (grande)
   minhaTela: null, // { tile, status }
@@ -1090,6 +1093,12 @@ function prepararControles() {
   estado.qualidadeAnterior = el.selectQualidade.value === 'ultra' ? 'automatica' : el.selectQualidade.value;
 
   el.selectCodec.addEventListener('change', () => guardar('codec', el.selectCodec.value));
+
+  // "Compartilhar áudio": vem marcado e lembra a escolha (antes vinha desmarcado e
+  // ninguém percebia: a tela ia sem som e o site não avisava nada)
+  el.checkAudio.checked = ler('audio') !== 'nao';
+  el.checkAudio.addEventListener('change', () => guardar('audio', el.checkAudio.checked ? 'sim' : 'nao'));
+  if (!navegadorCaptaSom) el.checkAudio.parentElement.title = 'Este navegador não manda som de tela. Use o Chrome ou o Edge.';
   el.selectQualidade.addEventListener('change', () => {
     // Escolheu o Ultra (4K/120)? Pergunta ANTES se tem certeza
     if (el.selectQualidade.value === 'ultra' && !estado.ultraConfirmado) return perguntarUltra('escolha');
@@ -1309,7 +1318,7 @@ async function comecarTransmissao() {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { max: q.largura }, height: { max: q.altura }, frameRate: { max: q.fps } },
-      audio: comAudio,
+      audio: comAudio ? opcoesDeSom() : false,
       selfBrowserSurface: 'exclude', // não deixa escolher a própria aba (efeito espelho infinito)
       surfaceSwitching: 'include',
       systemAudio: comAudio ? 'include' : 'exclude',
@@ -1321,6 +1330,8 @@ async function comecarTransmissao() {
   }
 
   el.botaoTransmitir.disabled = true;
+  // Pediu som e não veio (tela inteira/janela no Linux, caixinha desmarcada no Windows...)
+  if (comAudio && stream.getAudioTracks().length === 0) await completarSom(stream);
   try {
     // Pede ao servidor (ele confere o limite de telas da sala)
     await estado.sinal.pedir('transmissao', { ativo: true });
@@ -1331,9 +1342,6 @@ async function comecarTransmissao() {
     trilha.addEventListener('ended', () => pararTransmissao());
 
     estado.minhaTela = criarTileMeu(stream);
-    if (comAudio && stream.getAudioTracks().length === 0) {
-      mostrarAviso('O áudio não foi incluído. No Chrome, marque "Compartilhar áudio" na janela de escolha.');
-    }
     atualizarBotaoTransmitir(true);
     estado.malha.atualizarEspectadores();
 
@@ -1352,6 +1360,30 @@ async function comecarTransmissao() {
     el.botaoTransmitir.disabled = false;
     estado.mudandoTransmissao = false;
   }
+}
+
+// -----------------------------------------------------
+// O som não veio junto com a tela: no Linux, tenta o som do computador
+// pelo "Monitor"; nos outros, explica o que fazer (o aviso fica até fechar)
+// -----------------------------------------------------
+async function completarSom(stream) {
+  if (sistema === 'linux' && navegadorCaptaSom) {
+    mostrarAviso('O Chrome no Linux não manda o som da tela inteira. Pegando o som do computador... (o Chrome vai pedir o "microfone": é por onde o som do computador chega)', true);
+    const { trilha, motivo } = await somDoComputadorLinux();
+    if (trilha) {
+      stream.addTrack(trilha);
+      mostrarAviso('Som do computador indo junto ✔ Se for assistir alguém com som ao mesmo tempo, deixe a tela dessa pessoa no 🔇 (senão o som dela volta pra ela).');
+      return;
+    }
+    const porque = {
+      permissao: 'Sem a permissão do "microfone", não dá pra pegar o som do computador.',
+      'sem-monitor': 'Não achei o "Monitor" da saída de som (PulseAudio/PipeWire).',
+      falhou: 'Não consegui abrir o som do computador.',
+    }[motivo];
+    mostrarAviso(`${porque} Outra opção: transmita uma ABA do Chrome marcando "Compartilhar áudio da guia".`, true);
+    return;
+  }
+  mostrarAviso(explicarSemSom(), true);
 }
 
 // ---------- Parar ----------
@@ -1463,6 +1495,8 @@ function garantirTile(id) {
     botaoSom.textContent = mudo || video.volume === 0 ? '🔇' : '🔊';
   };
   botaoSom.addEventListener('click', () => {
+    // Esse mesmo clique acabou de liberar o som bloqueado: não desliga de novo
+    if (Date.now() - estado.somLiberadoEm < 1000) return;
     estado.mudos.has(id) ? estado.mudos.delete(id) : estado.mudos.add(id);
     aplicarSom();
   });
@@ -1481,10 +1515,15 @@ function garantirTile(id) {
   tela.tocar = () => {
     video.play().catch(() => {
       estado.mudos.add(id);
+      estado.mudosPeloNavegador.add(id); // não foi a pessoa que escolheu: liga no 1º clique
       aplicarSom();
       video.play().catch(() => {});
+      if (video.srcObject?.getAudioTracks().length) {
+        mostrarAviso('O navegador começou as telas sem som. Clique em qualquer lugar da página para ouvir.', true);
+      }
     });
   };
+  tela.aplicarSom = aplicarSom;
 
   const alternarOculto = () => {
     tela.oculto = !tela.oculto;
@@ -1520,6 +1559,24 @@ function garantirTile(id) {
   if (stream) tela.tocar();
   atualizarVazio();
 }
+
+// Primeiro clique/tecla na página: liga o som que o NAVEGADOR tinha bloqueado
+function liberarSomBloqueado() {
+  if (!estado.mudosPeloNavegador.size) return;
+  for (const id of estado.mudosPeloNavegador) {
+    estado.mudos.delete(id);
+    const tela = estado.telas.get(id);
+    if (tela) {
+      tela.aplicarSom();
+      tela.video.play().catch(() => {});
+    }
+  }
+  estado.mudosPeloNavegador.clear();
+  estado.somLiberadoEm = Date.now();
+  if (el.aviso.textContent.includes('sem som. Clique')) esconderAviso();
+}
+document.addEventListener('pointerdown', liberarSomBloqueado, true);
+document.addEventListener('keydown', liberarSomBloqueado, true);
 
 function removerTile(id) {
   const tela = estado.telas.get(id);

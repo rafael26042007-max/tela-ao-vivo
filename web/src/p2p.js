@@ -6,6 +6,14 @@
 // negociação; se colidirem, o lado "educado" (polido) cede.
 // =====================================================
 import { decidirNivel, amostraRuim, NIVEL_INICIAL, ESCADA } from './automatico.js?v=__VERSAO__';
+import { somEstereo } from './som.js?v=__VERSAO__';
+
+// Som estéreo: precisa estar nas DUAS descrições (a minha diz "eu decodifico em estéreo",
+// a do outro diz "pode me mandar em estéreo")
+async function descricaoComEstereo(pc, tipo) {
+  const d = tipo === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+  return { type: d.type, sdp: somEstereo(d.sdp) };
+}
 
 // -----------------------------------------------------
 // Qualidades (quanto menor, menos CPU e menos internet)
@@ -115,7 +123,7 @@ export class MalhaP2P {
     pc.onnegotiationneeded = async () => {
       try {
         par.fazendoOferta = true;
-        await pc.setLocalDescription();
+        await pc.setLocalDescription(await descricaoComEstereo(pc, 'offer'));
         this.enviar(id, { descricao: pc.localDescription });
       } catch (erro) {
         console.warn('[p2p] erro ao criar oferta', erro);
@@ -171,9 +179,10 @@ export class MalhaP2P {
       par.ignorarOferta = !par.polido && colisao;
       if (par.ignorarOferta) return; // o outro lado vai ceder
 
-      await pc.setRemoteDescription(descricao);
+      // Som em estéreo e com mais qualidade (o padrão é mono, feito pra voz)
+      await pc.setRemoteDescription({ type: descricao.type, sdp: somEstereo(descricao.sdp) });
       if (descricao.type === 'offer') {
-        await pc.setLocalDescription();
+        await pc.setLocalDescription(await descricaoComEstereo(pc, 'answer'));
         this.enviar(de, { descricao: pc.localDescription });
       }
       return;
@@ -258,6 +267,8 @@ export class MalhaP2P {
 
       const opcoes = { direction: 'sendonly', streams: [stream] };
       // Uma camada só, com limite de bitrate e fps -> menos CPU e internet
+      // Som: prioridade alta (com a internet apertada, melhor a imagem piorar que o som picotar)
+      if (track.kind === 'audio') opcoes.sendEncodings = [{ maxBitrate: 128_000, priority: 'high', networkPriority: 'high' }];
       if (track.kind === 'video') {
         opcoes.sendEncodings = [
           { maxBitrate: this.bitrateDoPar(par), maxFramerate: q.fps, scaleResolutionDownBy: this.reducaoDoPar(par) },

@@ -24,7 +24,7 @@ e nada é gravado. Grátis, sem instalar nada, e a conta é **opcional**.
 - Ou escolha na mão: **Mínima, Economia, Equilibrado, Fluido** ou **Ultra (4K, até 120 fps)**, que pede confirmação antes.
   A escolha é num painel que mostra a resolução, o FPS e pra que serve cada uma
 - A prévia mostra **o que está saindo de verdade** (ex: "Enviando 1920×1080 · 15 fps · limitado por internet")
-- **Áudio** da aba/sistema (opcional); codec em "Avançado"
+- **Som** junto com a tela (vem marcado e o site lembra a escolha), em **estéreo** e até 128 kbps; codec em "Avançado"
 - **📌 Tela em destaque**: uma tela grande e as outras numa coluna ao lado
 - **Volume por tela**, **tela cheia** (com a barra de volume e Ocultar junto) e **Ocultar** (quem transmite para de
   enviar o vídeo pra você)
@@ -172,6 +172,21 @@ se é dono e a senha (em hash). Só o servidor consegue ler ou criar bilhetes (c
   **recria a sala** com o bilhete, e os outros entram nela. As conexões de vídeo continuam as mesmas.
 
 O Render também só reinicia o servidor quando `server/` ou `package.json` mudam (`buildFilter` no `render.yaml`).
+
+### Som da transmissão
+
+| Onde | O que dá pra mandar de som |
+|---|---|
+| Chrome/Edge no Windows | Tela, janela ou aba (marcando o áudio na janela do Chrome) |
+| Chrome/Edge no Linux | Aba. Tela inteira/janela: o site pega o som do computador pelo **Monitor** da saída de som (PulseAudio/PipeWire). O Chrome pede o "microfone", que é por onde esse som chega |
+| Chrome/Edge no Mac | Só aba |
+| Firefox e Safari | Nada (o site avisa) |
+
+- Sem os filtros de microfone (eco, ruído, volume automático), que estragam música e jogo
+- `restrictOwnAudio`: onde o Chrome suporta, o som que o próprio site toca (as telas dos outros) não vai junto, então ninguém escuta o próprio eco
+- Som com prioridade alta: com a internet ruim, a imagem piora antes de o som picotar
+- Se o navegador bloquear o som automático (comum depois de um F5), aparece "clique para ouvir" e o som liga no primeiro clique
+- Ocultar uma tela para o vídeo, mas o som continua (dá pra ouvir sem gastar com a imagem)
 
 ### Avisos de servidor fora do ar
 
